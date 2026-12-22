@@ -11,6 +11,7 @@ public class BoasVindas : Form
     private readonly TextBox txtEmail = new() { Width = 320, PlaceholderText = "opcional" };
     private readonly NumericUpDown numSalario = new() { Width = 150, DecimalPlaces = 2, Maximum = 10_000_000, ThousandsSeparator = true };
     private readonly NumericUpDown numDia = new() { Width = 70, Minimum = 1, Maximum = 31 };
+    private readonly ComboBox cboModo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
     private readonly Label lblErro = Ui.Texto("", 9, cor: Ui.Vermelho);
 
     public BoasVindas(bool primeiroAcesso)
@@ -27,10 +28,13 @@ public class BoasVindas : Form
         Font = Ui.CriarFonte(9.75f);
 
         // Preenche com o que já existe (no primeiro acesso, o nome vem do usuário do Windows)
+        var regras = Pagamentos.Atuais();
+        cboModo.Items.AddRange(new object[] { "º dia útil do mês", "dia fixo do mês" });
         txtNome.Text = Perfil.Nome;
         txtEmail.Text = Perfil.Email;
-        numSalario.Value = Math.Min(ConfigRepo.Salario, numSalario.Maximum);
-        numDia.Value = Math.Clamp(ConfigRepo.DiaSalario, 1, 31);
+        numSalario.Value = Math.Min(regras.Salario, numSalario.Maximum);
+        numDia.Value = Math.Clamp(regras.NumeroSalario, 1, 31);
+        cboModo.SelectedIndex = regras.PorDiaUtil ? 0 : 1;
 
         // Faixa verde no topo
         var topo = new FlowLayoutPanel
@@ -54,7 +58,8 @@ public class BoasVindas : Form
         if (primeiroAcesso)
             formulario.Controls.Add(Ui.Texto("Puxamos o nome do seu usuário do Windows. Pode corrigir.", 9, cor: Ui.TextoSuave));
         formulario.Controls.Add(Campos.ComRotulo("E-mail (opcional)", txtEmail));
-        formulario.Controls.Add(Linha(Campos.ComRotulo("Salário mensal (R$)", numSalario), Campos.ComRotulo("Dia em que cai", numDia)));
+        formulario.Controls.Add(Linha(Campos.ComRotulo("Salário mensal (R$)", numSalario),
+            Campos.ComRotulo("Cai no", numDia), Campos.ComRotulo(" ", cboModo)));
         formulario.Controls.Add(Ui.Texto("Seus dados ficam salvos só neste computador.", 9, cor: Ui.TextoSuave));
         formulario.Controls.Add(lblErro);
 
@@ -95,8 +100,14 @@ public class BoasVindas : Form
         }
 
         Perfil.Salvar(nome, email);
-        ConfigRepo.Salario = numSalario.Value;
-        ConfigRepo.DiaSalario = (int)numDia.Value;
+
+        // "with" copia as regras atuais e muda só estes campos (o adiantamento fica intacto)
+        Pagamentos.Salvar(Pagamentos.Atuais() with
+        {
+            Salario = numSalario.Value,
+            NumeroSalario = (int)numDia.Value,
+            PorDiaUtil = cboModo.SelectedIndex == 0
+        });
         DialogResult = DialogResult.OK;   // fecha a janela avisando que deu certo
     }
 

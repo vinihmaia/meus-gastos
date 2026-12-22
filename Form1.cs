@@ -19,8 +19,9 @@ public partial class Form1 : Form
     private static readonly (string Nome, string Icone)[] ItensMenu =
     {
         ("Painel", Icone.Painel), ("Lançamentos", Icone.Lancamentos), ("Contas", Icone.Contas),
-        ("Categorias", Icone.Categorias), ("Rendas", Icone.Rendas), ("Metas", Icone.Metas),
-        ("Gráficos", Icone.Graficos), ("Importar extrato", Icone.Importar), ("Configurações", Icone.Configuracoes)
+        ("Contas do ano", Icone.Relogio), ("Categorias", Icone.Categorias), ("Rendas", Icone.Rendas),
+        ("Metas", Icone.Metas), ("Gráficos", Icone.Graficos), ("Importar extrato", Icone.Importar),
+        ("Configurações", Icone.Configuracoes)
     };
 
     // Cada item tem duas versões do ícone: normal (verde-claro) e ativo (branco)
@@ -86,6 +87,7 @@ public partial class Form1 : Form
             "Painel" => new TelaPainel(),
             "Lançamentos" => new TelaLancamentos(),
             "Contas" => new TelaContas(),
+            "Contas do ano" => new TelaContasAnuais(),
             "Categorias" => new TelaCategorias(),
             "Rendas" => new TelaRendas(),
             "Metas" => new TelaMetas(),

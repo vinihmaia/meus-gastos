@@ -1,3 +1,4 @@
+using System.Text;
 using ControleGastos.Data;
 using ControleGastos.Models;
 
@@ -5,6 +6,10 @@ namespace ControleGastos.Telas;
 
 public class TelaLancamentos : UserControl
 {
+    // A partir de quanto do limite da categoria o aviso aparece (0.80 = 80%)
+    private const decimal AvisarEm = 0.80m;
+    private static readonly Color CorAtencao = Color.FromArgb(186, 117, 23);   // laranja: legível no tema claro e no escuro
+
     // ----- Filtros -----
     private DateTime mesAtual = new(DateTime.Today.Year, DateTime.Today.Month, 1);
     private readonly Label lblMes = Ui.Texto("", 11, negrito: true);
@@ -22,6 +27,7 @@ public class TelaLancamentos : UserControl
     private readonly Button btnSalvar = new() { Text = "Adicionar", AutoSize = true };
     private readonly Button btnCancelar = new() { Text = "Cancelar", AutoSize = true, Visible = false };
     private readonly Label lblErro = Ui.Texto("", 9, cor: Ui.Vermelho);
+    private readonly Label lblAviso = Ui.Texto("", 10, negrito: true);   // aviso de limite da categoria
 
     // ----- Lista -----
     private readonly DataGridView grade = Campos.Grade();
@@ -72,15 +78,17 @@ public class TelaLancamentos : UserControl
         txtDescricao.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Salvar(); } };
 
         var topo = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-        topo.Controls.AddRange(new Control[] { Ui.Titulo("Lançamentos"), filtros, form, lblErro });
+        topo.Controls.AddRange(new Control[] { Ui.Titulo("Lançamentos"), filtros, form, lblErro, lblAviso });
 
         // Rodapé: total + botões
         var btnEditar = new Button { Text = "Editar selecionado", AutoSize = true };
         var btnExcluir = new Button { Text = "Excluir selecionado", AutoSize = true };
+        var btnExportar = new Button { Text = "Exportar para Excel...", AutoSize = true };
         btnEditar.Click += (s, e) => EditarSelecionado();
         btnExcluir.Click += (s, e) => ExcluirSelecionado();
+        btnExportar.Click += (s, e) => Exportar();
         lblTotal.Margin = new Padding(0, 6, 24, 0);
-        var rodape = Linha(lblTotal, btnEditar, btnExcluir);
+        var rodape = Linha(lblTotal, btnEditar, btnExcluir, btnExportar);
         rodape.Dock = DockStyle.Bottom;
         rodape.Padding = new Padding(0, 8, 0, 0);
 
@@ -117,6 +125,8 @@ public class TelaLancamentos : UserControl
         if (cboCategoria.Items.Count > 0) cboCategoria.SelectedIndex = 0;
     }
 
+    private string NomeCategoria(int id) => categorias.TryGetValue(id, out var c) ? c.Nome : "—";
+
     // Busca no banco conforme os filtros e preenche a tabela
     private void Carregar()
     {
@@ -132,7 +142,7 @@ public class TelaLancamentos : UserControl
         {
             Data = l.Data.ToString("dd/MM/yyyy"),
             Descrição = l.TotalParcelas > 1 ? $"{l.Descricao} ({l.Parcela}/{l.TotalParcelas})" : l.Descricao,
-            Categoria = categorias.TryGetValue(l.CategoriaId, out var c) ? c.Nome : "—",
+            Categoria = NomeCategoria(l.CategoriaId),
             Forma = Campos.NomeForma(l.Forma),
             Valor = Ui.Dinheiro(l.Valor)
         }).ToList();
@@ -184,6 +194,26 @@ public class TelaLancamentos : UserControl
 
         LimparFormulario();
         Carregar();
+        MostrarAvisoLimite(categoriaId, data);   // depois de limpar, senão o aviso sumiria
+    }
+
+    // Avisa quando a categoria chega perto do limite do mês, ou passa dele
+    private void MostrarAvisoLimite(int categoriaId, DateTime data)
+    {
+        if (!categorias.TryGetValue(categoriaId, out var cat) || cat.Limite <= 0) return;   // sem limite: nada a avisar
+
+        decimal gasto = LancamentoRepo.Listar(data.Year, data.Month)
+            .Where(l => l.CategoriaId == categoriaId)
+            .Sum(l => l.Valor);
+        if (gasto < cat.Limite * AvisarEm) return;
+
+        string mes = data.ToString("MMMM", Ui.BR);
+        bool passou = gasto > cat.Limite;
+        lblAviso.Text = passou
+            ? $"{cat.Nome} passou do limite de {mes}: {Ui.Dinheiro(gasto)} de {Ui.Dinheiro(cat.Limite)} ({Ui.Dinheiro(gasto - cat.Limite)} acima)."
+            : $"{cat.Nome} já usou {(gasto / cat.Limite).ToString("P0", Ui.BR)} do limite de {mes}. Restam {Ui.Dinheiro(cat.Limite - gasto)}.";
+        lblAviso.ForeColor = passou ? Ui.Vermelho : CorAtencao;
+        Tema.Aplicar(lblAviso);   // no tema escuro, clareia o vermelho
     }
 
     // Divide o total em N parcelas, uma por mês. A última absorve a diferença
@@ -208,6 +238,57 @@ public class TelaLancamentos : UserControl
         }
     }
 
+    // ===================== Exportar para Excel =====================
+    // Gera um CSV: arquivo de texto em que cada linha é um lançamento e o ";" separa as colunas
+    private void Exportar()
+    {
+        if (lista.Count == 0)
+        {
+            MessageBox.Show("Não há lançamentos na lista para exportar.", "Exportar", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var dialogo = new SaveFileDialog
+        {
+            Title = "Exportar lançamentos", Filter = "Planilha CSV (*.csv)|*.csv",
+            FileName = chkTodos.Checked ? "lancamentos-todos.csv" : $"lancamentos-{mesAtual:yyyy-MM}.csv"
+        };
+        if (dialogo.ShowDialog() != DialogResult.OK) return;
+
+        var texto = new StringBuilder();
+        texto.AppendLine("Data;Descrição;Categoria;Forma;Parcela;Valor");
+        foreach (var l in lista)
+        {
+            // "2 de 10" e não "2/10", porque o Excel transformaria em data (2 de outubro)
+            string parcela = l.TotalParcelas > 1 ? $"{l.Parcela} de {l.TotalParcelas}" : "";
+            texto.AppendLine(string.Join(";",
+                l.Data.ToString("dd/MM/yyyy"),
+                CampoCsv(l.Descricao),
+                CampoCsv(NomeCategoria(l.CategoriaId)),
+                Campos.NomeForma(l.Forma),
+                parcela,
+                l.Valor.ToString("0.00", Ui.BR)));   // sem "R$", para o Excel conseguir somar
+        }
+
+        try
+        {
+            File.WriteAllText(dialogo.FileName, texto.ToString(), new UTF8Encoding(true));   // "true": o Excel acerta os acentos
+            MessageBox.Show($"{lista.Count} lançamento(s) exportado(s)!", "Exportar", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Não foi possível salvar. Se o arquivo estiver aberto no Excel, feche e tente de novo.\n\n{ex.Message}",
+                "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    // Protege textos que confundiriam a planilha
+    private static string CampoCsv(string s)
+    {
+        if (s.Length > 0 && "=+-@".Contains(s[0])) s = "'" + s;   // senão o Excel acharia que é uma fórmula
+        return s.IndexOfAny(new[] { ';', '"', '\n', '\r' }) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s;
+    }
+
     private Lancamento? Selecionado()
     {
         int i = grade.CurrentRow?.Index ?? -1;
@@ -227,6 +308,7 @@ public class TelaLancamentos : UserControl
         btnSalvar.Text = "Salvar alteração";
         btnCancelar.Visible = true;
         lblErro.Text = "";
+        lblAviso.Text = "";
         AtualizarParcelas();
         txtDescricao.Focus();
     }
@@ -268,6 +350,7 @@ public class TelaLancamentos : UserControl
         btnSalvar.Text = "Adicionar";
         btnCancelar.Visible = false;
         lblErro.Text = "";
+        lblAviso.Text = "";
         AtualizarParcelas();
     }
 

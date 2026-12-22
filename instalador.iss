@@ -1,6 +1,7 @@
 ; Roteiro do instalador do Meus Gastos (Inno Setup)
 #define NomeApp "Meus Gastos"
-#define VersaoApp "1.0.0"
+; A cada versão nova, mude aqui e também no ControleGastos.csproj
+#define VersaoApp "1.1.0"
 #define Autor "Vinicius Maia"
 #define SiteApp "https://www.vitrapi.com/"
 

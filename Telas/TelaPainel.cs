@@ -19,22 +19,30 @@ public class TelaPainel : UserControl
         var hoje = DateTime.Today;
         int ano = hoje.Year, mes = hoje.Month;
         string mesRef = Sql.MesRef(ano, mes);
+        var fimDoMes = new DateTime(ano, mes, DateTime.DaysInMonth(ano, mes));
 
         // ----- Os números -----
         var regras = Pagamentos.Atuais();
-        var proximos = Pagamentos.Proximos(regras, hoje, 3);
-        var proximo = proximos.FirstOrDefault();
-        var depoisDeHoje = proximos.FirstOrDefault(p => p.Real > hoje);
-        int dias = depoisDeHoje is null ? 30 : (depoisDeHoje.Real - hoje).Days;
+        var proximo = Pagamentos.Proximos(regras, hoje, 1).FirstOrDefault();
 
         decimal extras = RendaRepo.TotalDoMes(ano, mes);
         decimal gasto = LancamentoRepo.TotalDoMes(ano, mes);
-        var pendentes = ContaRepo.Listar().Where(c => !ContaRepo.EstaPaga(c.Id, mesRef)).ToList();
-        decimal aPagar = pendentes.Sum(c => c.Valor);
+
+        // Pendentes = contas mensais em aberto + contas do ano que vencem até o fim deste mês
+        var anuais = ContaAnualRepo.Listar().Where(a => !a.Paga).ToList();
+        var pendentes = ContaRepo.Listar()
+            .Where(c => !ContaRepo.EstaPaga(c.Id, mesRef))
+            .Select(c => (Nome: c.Nome, Valor: c.Valor, Vence: Vencimentos.Data(c, ano, mes)))
+            .Concat(anuais.Where(a => a.Vencimento <= fimDoMes).Select(a => (Nome: a.Nome, Valor: a.Valor, Vence: a.Vencimento)))
+            .OrderBy(p => p.Vence)
+            .ToList();
+        var chegando = anuais.Where(a => a.Vencimento > fimDoMes && a.Vencimento <= hoje.AddDays(60)).ToList();
+
+        decimal aPagar = pendentes.Sum(p => p.Valor);
         decimal sobra = regras.RendaMensal + extras - gasto - aPagar;
-        decimal porDia = sobra > 0 ? sobra / dias : 0;
-        var (inicioFatura, fechamento, vencimento) = Cartao.FaturaAtual(hoje);
-        decimal fatura = Cartao.Total(inicioFatura, fechamento);
+        var ritmo = Orcamento.PorDia(regras, hoje);
+        var aberta = Cartao.FaturaAtual(hoje);
+        var fechada = Cartao.FaturaFechada(hoje);   // null se não há fatura esperando pagamento
 
         // ----- A tela: uma "pilha" de cima para baixo, com rolagem -----
         var pilha = new FlowLayoutPanel
@@ -103,10 +111,28 @@ public class TelaPainel : UserControl
         cartoes.Controls.Add(Ui.Cartao("Rendas extras do mês", Ui.Dinheiro(extras), icone: Icone.Rendas));
         cartoes.Controls.Add(Ui.Cartao("Gasto no mês", Ui.Dinheiro(gasto), icone: Icone.Lancamentos));
         cartoes.Controls.Add(Ui.Cartao($"Contas a pagar ({pendentes.Count})", Ui.Dinheiro(aPagar), icone: Icone.Contas));
-        cartoes.Controls.Add(Ui.Cartao($"Fatura do cartão (fecha {fechamento:dd/MM}, vence {vencimento:dd/MM})",
-            Ui.Dinheiro(fatura), icone: Icone.Fatura));
-        cartoes.Controls.Add(Ui.Cartao("Sobra prevista", Ui.Dinheiro(sobra), sobra >= 0 ? Ui.Verde : Ui.Vermelho, icone: Icone.Sobra));
-        cartoes.Controls.Add(Ui.Cartao($"Pode gastar por dia ({dias} dias até o próximo pagamento)", Ui.Dinheiro(porDia),
+
+        // Fatura que já fechou e espera pagamento: só aparece se tiver valor
+        if (fechada != null)
+        {
+            decimal valorFechada = Cartao.Total(fechada.Inicio, fechada.Fechamento);
+            if (valorFechada > 0)
+            {
+                string venceQuando = fechada.Vencimento == hoje ? "vence HOJE" : $"vence {fechada.Vencimento.ToString("dd/MM", Ui.BR)}";
+                cartoes.Controls.Add(Ui.Cartao("Fatura fechada, a pagar", Ui.Dinheiro(valorFechada),
+                    extra: Ui.Texto($"fechou {fechada.Fechamento.ToString("dd/MM", Ui.BR)}, {venceQuando}", 9, cor: Ui.TextoSuave),
+                    icone: Icone.Fatura));
+            }
+        }
+        cartoes.Controls.Add(Ui.Cartao("Fatura em aberto", Ui.Dinheiro(Cartao.Total(aberta.Inicio, aberta.Fechamento)),
+            extra: Ui.Texto($"fecha {aberta.Fechamento.ToString("dd/MM", Ui.BR)}, vence {aberta.Vencimento.ToString("dd/MM", Ui.BR)}",
+                9, cor: Ui.TextoSuave),
+            icone: Icone.Fatura));
+
+        cartoes.Controls.Add(Ui.Cartao("Sobra prevista do mês", Ui.Dinheiro(sobra), sobra >= 0 ? Ui.Verde : Ui.Vermelho, icone: Icone.Sobra));
+        cartoes.Controls.Add(Ui.Cartao("Pode gastar por dia", Ui.Dinheiro(ritmo.PorDia),
+            extra: Ui.Texto($"para durar até o pagamento de {ritmo.Ate.ToString("dd/MM", Ui.BR)} ({ritmo.Dias} dia(s))",
+                9, cor: Ui.TextoSuave),
             icone: Icone.Relogio));
         pilha.Controls.Add(cartoes);
 
@@ -127,16 +153,24 @@ public class TelaPainel : UserControl
             pilha.Controls.Add(Ui.Texto("Nenhum gasto lançado neste mês ainda.", 10, cor: Ui.TextoSuave));
 
         // ----- Contas ainda não pagas -----
-        pilha.Controls.Add(Ui.Secao("Contas do mês ainda não pagas"));
+        pilha.Controls.Add(Ui.Secao("Contas ainda não pagas"));
         if (pendentes.Count == 0)
             pilha.Controls.Add(Ui.Texto("Nenhuma conta pendente.", 10, cor: Ui.TextoSuave));
-        foreach (var conta in pendentes.OrderBy(c => c.DiaVencimento))
+        foreach (var p in pendentes)
         {
-            int dia = Math.Min(conta.DiaVencimento, DateTime.DaysInMonth(ano, mes));
-            bool atrasada = dia < hoje.Day;
-            string situacao = atrasada ? "ATRASADA" : $"vence dia {dia}";
-            pilha.Controls.Add(Ui.Texto($"{conta.Nome} — {Ui.Dinheiro(conta.Valor)} — {situacao}", 10,
+            bool atrasada = p.Vence < hoje;
+            string dia = p.Vence.ToString("dd/MM", Ui.BR);
+            string situacao = atrasada ? $"ATRASADA (venceu {dia})" : p.Vence == hoje ? "vence HOJE" : $"vence {dia}";
+            pilha.Controls.Add(Ui.Texto($"{p.Nome} — {Ui.Dinheiro(p.Valor)} — {situacao}", 10,
                 cor: atrasada ? Ui.Vermelho : null));
+        }
+
+        // ----- Contas do ano que estão chegando: dá tempo de se preparar -----
+        if (chegando.Count > 0)
+        {
+            pilha.Controls.Add(Ui.Secao($"Contas do ano nos próximos 60 dias: {Ui.Dinheiro(chegando.Sum(a => a.Valor))}"));
+            foreach (var a in chegando)
+                pilha.Controls.Add(Ui.Texto($"{a.Nome} — {Ui.Dinheiro(a.Valor)} — vence {a.Vencimento.ToString("dd/MM/yyyy", Ui.BR)}", 10));
         }
     }
 }

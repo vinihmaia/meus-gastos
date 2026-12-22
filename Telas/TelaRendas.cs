@@ -1,5 +1,6 @@
 using ControleGastos.Data;
 using ControleGastos.Models;
+using ControleGastos.Servicos;
 
 namespace ControleGastos.Telas;
 
@@ -88,8 +89,10 @@ public class TelaRendas : UserControl
         }).ToList();
 
         decimal extras = rendas.Sum(r => r.Valor);
-        decimal salario = ConfigRepo.Salario;
-        lblTotal.Text = $"Extras: {Ui.Dinheiro(extras)}  +  salário {Ui.Dinheiro(salario)}  =  {Ui.Dinheiro(extras + salario)} no mês";
+        var regras = Pagamentos.Atuais();
+        decimal rendaMensal = regras.RendaMensal;   // salário + adiantamento (se tiver)
+        string rotulo = regras.TemAdiantamento ? "salário e adiantamento" : "salário";
+        lblTotal.Text = $"Extras: {Ui.Dinheiro(extras)}  +  {rotulo} {Ui.Dinheiro(rendaMensal)}  =  {Ui.Dinheiro(extras + rendaMensal)} no mês";
     }
 
     private void Adicionar()

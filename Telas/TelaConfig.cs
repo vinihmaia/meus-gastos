@@ -65,21 +65,23 @@ public class TelaConfig : UserControl
     // ===================== Aba: Salário e cartão =====================
     private Control AbaSalarioCartao()
     {
-        var numSalario = new NumericUpDown { Width = 130, DecimalPlaces = 2, Maximum = 10_000_000, ThousandsSeparator = true };
-        var numDiaSalario = new NumericUpDown { Width = 70, Minimum = 1, Maximum = 31 };
+        // O salário é editado numa janela só, para não ficar salvo em dois lugares
+        var btnSalario = new Button { Text = "Editar salário e adiantamento...", AutoSize = true };
+        btnSalario.Click += (s, e) =>
+        {
+            using var janela = new JanelaSalario();
+            janela.ShowDialog(FindForm());
+        };
+
         var numFechamento = new NumericUpDown { Width = 70, Minimum = 1, Maximum = 31 };
         var numVencimento = new NumericUpDown { Width = 70, Minimum = 1, Maximum = 31 };
-        numSalario.Value = Math.Min(ConfigRepo.Salario, numSalario.Maximum);
-        numDiaSalario.Value = Math.Clamp(ConfigRepo.DiaSalario, 1, 31);
         numFechamento.Value = Math.Clamp(ConfigRepo.DiaFechamentoCartao, 1, 31);
         numVencimento.Value = Math.Clamp(ConfigRepo.DiaVencimentoCartao, 1, 31);
 
         var lblStatus = Ui.Texto("", 10, cor: Ui.Verde);
-        var btnSalvar = new Button { Text = "Salvar alterações", AutoSize = true, Margin = new Padding(0, 16, 0, 4) };
+        var btnSalvar = new Button { Text = "Salvar cartão", AutoSize = true, Margin = new Padding(0, 16, 0, 4) };
         btnSalvar.Click += (s, e) =>
         {
-            ConfigRepo.Salario = numSalario.Value;
-            ConfigRepo.DiaSalario = (int)numDiaSalario.Value;
             ConfigRepo.DiaFechamentoCartao = (int)numFechamento.Value;
             ConfigRepo.DiaVencimentoCartao = (int)numVencimento.Value;
             lblStatus.Text = "Alterações salvas!";
@@ -87,7 +89,7 @@ public class TelaConfig : UserControl
 
         var p = Pilha();
         p.Controls.Add(Ui.Secao("Salário"));
-        p.Controls.Add(Linha(Campos.ComRotulo("Salário mensal (R$)", numSalario), Campos.ComRotulo("Dia em que cai", numDiaSalario)));
+        p.Controls.Add(btnSalario);
         p.Controls.Add(Ui.Secao("Cartão de crédito"));
         p.Controls.Add(Linha(Campos.ComRotulo("Dia do fechamento", numFechamento), Campos.ComRotulo("Dia do vencimento", numVencimento)));
         p.Controls.Add(Ui.Texto("Compras feitas depois do fechamento entram na fatura do mês seguinte.", 9, cor: Ui.TextoSuave));
@@ -112,7 +114,7 @@ public class TelaConfig : UserControl
         p.Controls.Add(Ui.Secao("Tema"));
         p.Controls.Add(claro);
         p.Controls.Add(escuro);
-        p.Controls.Add(Ui.Texto("A barra de título e alguns detalhes desenhados pelo Windows (como o calendário dos campos de data) continuam claros.",
+        p.Controls.Add(Ui.Texto("Alguns detalhes desenhados pelo Windows (como o calendário dos campos de data) continuam claros.",
             9, cor: Ui.TextoSuave));
         return p;
     }
@@ -138,7 +140,8 @@ public class TelaConfig : UserControl
         p.Controls.Add(Ui.Secao("Avisos"));
         p.Controls.Add(chkAvisos);
         p.Controls.Add(Ui.Secao("Seus dados"));
-        p.Controls.Add(Ui.Texto("Faça backup de vez em quando e guarde a cópia fora do computador (pendrive, nuvem).", 9, cor: Ui.TextoSuave));
+        p.Controls.Add(Ui.Texto("O programa guarda uma cópia por dia de uso na pasta \"backups\", dentro da pasta dos dados (as 10 últimas).", 9, cor: Ui.TextoSuave));
+        p.Controls.Add(Ui.Texto("Faça também um backup de vez em quando e guarde fora do computador (pendrive, nuvem).", 9, cor: Ui.TextoSuave));
         p.Controls.Add(Linha(btnBackup, btnRestaurar, btnPasta));
         return p;
     }
@@ -178,19 +181,34 @@ public class TelaConfig : UserControl
         }
 
         var confirmacao = MessageBox.Show(
-            "Isso vai SUBSTITUIR todos os dados atuais pelos dados do backup.\nNão dá para desfazer.\n\n" +
-            "Dica: faça antes um backup dos dados atuais.\n\nContinuar?",
+            "Isso vai SUBSTITUIR todos os dados atuais pelos dados do backup.\n\n" +
+            "Antes, uma cópia dos dados atuais será guardada na pasta dos dados.\n" +
+            "No final, o programa vai reiniciar.\n\nContinuar?",
             "Restaurar backup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (confirmacao != DialogResult.Yes) return;
 
         try
         {
-            using var origem = new SqliteConnection(Conexao(dialogo.FileName, somenteLeitura: true));
-            origem.Open();
-            using var destino = Db.Abrir();
-            origem.BackupDatabase(destino);
-            MessageBox.Show("Backup restaurado! Feche e abra o programa para ver tudo atualizado.", "Pronto",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            string copia;
+            using (var origem = new SqliteConnection(Conexao(dialogo.FileName, somenteLeitura: true)))
+            using (var atual = Db.Abrir())
+            {
+                origem.Open();
+
+                // 1) Guarda os dados atuais. Se isto falhar, nada é substituído.
+                copia = Path.Combine(Path.GetDirectoryName(atual.DataSource)!,
+                    $"antes-de-restaurar-{DateTime.Now:yyyy-MM-dd-HHmmss}.db");
+                using (var seguranca = new SqliteConnection(Conexao(copia, somenteLeitura: false)))
+                    atual.BackupDatabase(seguranca);
+
+                // 2) Substitui pelos dados do backup
+                origem.BackupDatabase(atual);
+            }
+
+            Db.CriarTabelas();   // cria tabelas que um backup antigo talvez não tenha
+            MessageBox.Show($"Backup restaurado! O programa vai reiniciar.\n\nSeus dados anteriores ficaram em:\n{copia}",
+                "Pronto", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Application.Restart();
         }
         catch (Exception ex)
         {
@@ -230,9 +248,12 @@ public class TelaConfig : UserControl
     // ===================== Aba: Suporte =====================
     private Control AbaSuporte()
     {
+        // Lê o número que está em <Version> no ControleGastos.csproj
+        string versao = typeof(TelaConfig).Assembly.GetName().Version?.ToString(3) ?? "";
+
         var p = Pilha();
         p.Controls.Add(Ui.Texto("Meus Gastos", 16, negrito: true));
-        p.Controls.Add(Ui.Texto("Versão 1.0", 10, cor: Ui.TextoSuave));
+        p.Controls.Add(Ui.Texto($"Versão {versao}", 10, cor: Ui.TextoSuave));
         p.Controls.Add(Ui.Secao("Desenvolvido por"));
         p.Controls.Add(Ui.Texto("Vinicius Maia", 12, negrito: true));
         p.Controls.Add(Link("Site: www.vitrapi.com", "https://www.vitrapi.com/"));
