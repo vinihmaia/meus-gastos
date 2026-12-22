@@ -1,4 +1,4 @@
-# Meus Gastos 1.0.0
+# Meus Gastos
 
 **Controle de gastos pessoais para Windows: simples, bonito e 100% no seu computador.**
 
